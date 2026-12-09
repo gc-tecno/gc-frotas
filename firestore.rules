@@ -1,0 +1,66 @@
+rules_version = '2';
+// GC Frotas: quem pode ler e gravar o quê.
+// Gestor: tudo. Motorista: vê veículos e ajustes, lança e vê só as próprias viagens.
+// Cole este texto inteiro em Firestore Database > Regras > Publicar.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function logado() { return request.auth != null; }
+    function caminhoEu() { return /databases/$(database)/documents/usuarios/$(request.auth.uid); }
+    function temPerfil() { return logado() && exists(caminhoEu()); }
+    function eu() { return get(caminhoEu()).data; }
+    function ativo() { return temPerfil() && eu().ativo == true; }
+    function gestor() { return ativo() && eu().papel == 'gestor'; }
+    function dono() { return /databases/$(database)/documents/sistema/dono; }
+
+    // Marca do primeiro gestor: criada uma única vez, no primeiro acesso.
+    match /sistema/dono {
+      allow read: if true;
+      allow create: if logado()
+        && request.resource.data.uid == request.auth.uid
+        && getAfter(caminhoEu()).data.papel == 'gestor';
+      allow update, delete: if false;
+    }
+
+    match /usuarios/{uid} {
+      allow read: if gestor() || (logado() && request.auth.uid == uid);
+      // O gestor cadastra todos. A única exceção é o primeiro gestor, criado junto com sistema/dono.
+      allow create: if gestor()
+        || (logado() && request.auth.uid == uid
+            && request.resource.data.papel == 'gestor'
+            && !exists(dono()) && existsAfter(dono()));
+      allow update, delete: if gestor();
+    }
+
+    match /config/{id} {
+      allow read: if ativo();
+      allow write: if gestor();
+    }
+
+    match /veiculos/{id} {
+      allow read: if ativo();
+      allow create, delete: if gestor();
+      // O motorista só mexe em "quem está com o veículo" e no km atual, e não pega veículo em uso por outro.
+      allow update: if gestor()
+        || (ativo()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['emUso', 'kmAtual'])
+            && (resource.data.get('emUso', null) == null || resource.data.emUso.motoristaId == request.auth.uid)
+            && (request.resource.data.emUso == null || request.resource.data.emUso.motoristaId == request.auth.uid));
+    }
+
+    // Manutenção: só o gestor vê e lança.
+    match /manutencoes/{id} {
+      allow read, write: if gestor();
+    }
+
+    match /viagens/{id} {
+      allow read: if gestor() || (ativo() && resource.data.motoristaId == request.auth.uid);
+      allow create: if gestor()
+        || (ativo() && request.resource.data.motoristaId == request.auth.uid && request.resource.data.aberta == true);
+      // O motorista só altera a própria viagem enquanto ela está aberta (para registrar a chegada).
+      allow update: if gestor()
+        || (ativo() && resource.data.motoristaId == request.auth.uid && resource.data.aberta == true
+            && request.resource.data.motoristaId == request.auth.uid);
+      allow delete: if gestor();
+    }
+  }
+}
