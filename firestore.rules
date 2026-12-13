@@ -2,6 +2,12 @@ rules_version = '2';
 // GC Frotas: quem pode ler e gravar o quê.
 // Gestor: tudo. Motorista: vê veículos e ajustes, lança e vê só as próprias viagens.
 // Cole este texto inteiro em Firestore Database > Regras > Publicar.
+//
+// ANTES DE COLAR NO PROJETO DE UM CLIENTE NOVO: troque EMAIL_DO_GESTOR (2 lugares, logo abaixo)
+// pelo e-mail do gestor do cliente, em letras minúsculas, mantendo as aspas simples.
+// Só esse e-mail consegue fazer o "Primeiro acesso". Faça a troca só no texto colado no Console:
+// este arquivo fica num repositório público e não deve ter e-mail de ninguém.
+// Na cópia da GC (que já tem dono) pode colar sem trocar: o Primeiro acesso fica travado para todos.
 service cloud.firestore {
   match /databases/{database}/documents {
     function logado() { return request.auth != null; }
@@ -11,11 +17,37 @@ service cloud.firestore {
     function ativo() { return temPerfil() && eu().ativo == true; }
     function gestor() { return ativo() && eu().papel == 'gestor'; }
     function dono() { return /databases/$(database)/documents/sistema/dono; }
+    // Só o e-mail combinado com o cliente pode virar o primeiro gestor (troque EMAIL_DO_GESTOR, veja o topo).
+    function emailDoGestor() { return logado() && request.auth.token.email == 'EMAIL_DO_GESTOR'; }
+    // Maior salto de km que o motorista consegue gravar de uma vez no veículo. 5.000 km cobre uma viagem
+    // longa de vários dias (um utilitário roda no máximo uns 1.000 a 1.500 km por dia; o app já pede
+    // confirmação acima de 3.000 km por viagem) e barra erro de digitação, como um zero a mais
+    // (48.210 virar 482.100), que estragaria o cálculo da manutenção. Acima disso, quem lança é o gestor.
+    function saltoKmOk() {
+      return request.resource.data.get('kmAtual', 0) is number
+        && request.resource.data.get('kmAtual', 0) >= resource.data.get('kmAtual', 0)
+        && request.resource.data.get('kmAtual', 0) <= resource.data.get('kmAtual', 0) + 5000;
+    }
+    // O motorista não sobe km "solto": o km novo do veículo tem de ser o km de uma viagem DELE, deste veículo,
+    // gravada no mesmo lote (na saída, o km de saída da viagem que começa; na chegada, o km de chegada da
+    // viagem que fecha). Assim todo km lançado por motorista fica registrado numa viagem com o nome dele.
+    function kmDeViagemMinha(vid) {
+      let idViagem = request.resource.data.get('emUso', null) != null
+        ? request.resource.data.emUso.viagemId
+        : resource.data.get('emUso', null).viagemId;
+      let t = getAfter(/databases/$(database)/documents/viagens/$(idViagem)).data;
+      return t.motoristaId == request.auth.uid && t.veiculoId == vid
+        && request.resource.data.kmAtual == (t.aberta == true ? t.kmSaida : t.kmChegada);
+    }
+    function kmOkMotorista(vid) {
+      return request.resource.data.get('kmAtual', 0) == resource.data.get('kmAtual', 0)
+        || (saltoKmOk() && kmDeViagemMinha(vid));
+    }
 
     // Marca do primeiro gestor: criada uma única vez, no primeiro acesso.
     match /sistema/dono {
       allow read: if true;
-      allow create: if logado()
+      allow create: if emailDoGestor()
         && request.resource.data.uid == request.auth.uid
         && getAfter(caminhoEu()).data.papel == 'gestor';
       allow update, delete: if false;
@@ -25,7 +57,7 @@ service cloud.firestore {
       allow read: if gestor() || (logado() && request.auth.uid == uid);
       // O gestor cadastra todos. A única exceção é o primeiro gestor, criado junto com sistema/dono.
       allow create: if gestor()
-        || (logado() && request.auth.uid == uid
+        || (emailDoGestor() && request.auth.uid == uid
             && request.resource.data.papel == 'gestor'
             && !exists(dono()) && existsAfter(dono()));
       allow update, delete: if gestor();
@@ -40,9 +72,11 @@ service cloud.firestore {
       allow read: if ativo();
       allow create, delete: if gestor();
       // O motorista só mexe em "quem está com o veículo" e no km atual, e não pega veículo em uso por outro.
+      // O km atual só sobe, no máximo 5.000 km de cada vez, e só junto com uma viagem dele (veja kmOkMotorista).
       allow update: if gestor()
         || (ativo()
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['emUso', 'kmAtual'])
+            && kmOkMotorista(id)
             && (resource.data.get('emUso', null) == null || resource.data.emUso.motoristaId == request.auth.uid)
             && (request.resource.data.emUso == null || request.resource.data.emUso.motoristaId == request.auth.uid));
     }
@@ -57,9 +91,12 @@ service cloud.firestore {
       allow create: if gestor()
         || (ativo() && request.resource.data.motoristaId == request.auth.uid && request.resource.data.aberta == true);
       // O motorista só altera a própria viagem enquanto ela está aberta (para registrar a chegada).
+      // Não pode trocar o veículo, o motorista, o km e a hora da saída (nem o mês e quem criou, que vêm deles).
       allow update: if gestor()
         || (ativo() && resource.data.motoristaId == request.auth.uid && resource.data.aberta == true
-            && request.resource.data.motoristaId == request.auth.uid);
+            && request.resource.data.motoristaId == request.auth.uid
+            && !request.resource.data.diff(resource.data).affectedKeys()
+                 .hasAny(['veiculoId', 'motoristaId', 'kmSaida', 'saida', 'mes', 'criadoEm', 'criadoPor']));
       allow delete: if gestor();
     }
   }

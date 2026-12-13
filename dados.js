@@ -26,7 +26,9 @@ export async function primeiroAcesso(nome,email,senha){
   const b=fs.writeBatch(db);
   b.set(fs.doc(db,'usuarios',uid),{nome,email,papel:'gestor',ativo:true,criadoEm:new Date().toISOString()});
   b.set(fs.doc(db,'sistema','dono'),{uid});
-  await b.commit();
+  // Se as regras recusarem (e-mail que não é o do gestor combinado, ou já existe dono), apaga o login recém-criado
+  // para não sobrar um login sem acesso ocupando o e-mail.
+  try{await b.commit()}catch(e){await c.user.delete().catch(()=>{});throw e}
   return {uid,email};
 }
 export async function perfil(uid){const s=await fs.getDoc(fs.doc(db,'usuarios',uid));return s.exists()?{id:uid,...s.data()}:null}

@@ -184,6 +184,11 @@ const fmtMin=m=>{const h=Math.floor(m/60);return h+'h'+pad(m%60)};
 const slug=s=>String(s).normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,40);
 const logo=()=>$('#logo').innerHTML;
 
+const APP={versao:'1.1.0'};
+// Coleções que entram na cópia de segurança (e na restauração).
+const COLECOES=['veiculos','usuarios','viagens','config','manutencoes'];
+// Maior salto de km que o motorista grava de uma vez no veículo (igual ao firestore.rules).
+const LIMITE_KM=5000;
 const D={veiculos:[],usuarios:[],viagens:[],config:[],manutencoes:[]};
 const S={fase:'carregando',user:null,eu:null,temDono:true,criando:false,aviso:''};
 let subs=[],chegou=new Set(),esperadas=0,tEspera=0;
@@ -212,9 +217,9 @@ const ordViagens=a=>a.slice().sort((x,y)=>(y.aberta-x.aberta)||String(y.saida).l
 const placaHtml=(p,peq)=>`<span class="placa${peq?' p2':''}"><i>BRASIL</i><b>${esc(p||'—')}</b></span>`;
 const limpo=o=>{const r={};for(const k in o)if(k!=='id'&&o[k]!==undefined)r[k]=o[k];return r};
 // Estado do veículo calculado a partir das viagens (o gestor vê todas): quem está com ele e o maior km registrado.
-function estadoVeiculo(vid,lista){const v=veic(vid)||{};let k=num(v.kmInicial),ab=null;
+function estadoVeiculo(vid,lista,v,manuts){v=v||veic(vid)||{};let k=num(v.kmInicial),ab=null;
   for(const t of lista)if(t.veiculoId===vid){k=Math.max(k,num(t.kmSaida),t.aberta?0:num(t.kmChegada));if(t.aberta)ab=t}
-  for(const m of D.manutencoes)if(m.veiculoId===vid)k=Math.max(k,num(m.km));
+  for(const m of manuts||D.manutencoes)if(m.veiculoId===vid)k=Math.max(k,num(m.km));
   return {emUso:ab?{viagemId:ab.id,motoristaId:ab.motoristaId,desde:ab.saida}:null,kmAtual:k}}
 // Em uso por outra pessoa? Para o motorista vale o campo emUso do veículo; para o gestor, as viagens abertas.
 const ocupado=v=>gestor()?!!aberta(v.id):!!(v.emUso&&v.emUso.motoristaId!==S.user.uid);
@@ -251,7 +256,7 @@ const TAGS={venc:['bad','Vencida'],breve:['warn','Em breve'],ok:['ok','Em dia'],
 const descServ=m=>m.tipo==='ocasional'?'Problema ocasional'+(m.descricao?': '+m.descricao:''):(m.itens||[]).map(nomeItem).join(', ')+(m.descricao?' · '+m.descricao:'');
 
 let tT;function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(tT);tT=setTimeout(()=>t.classList.remove('on'),3600)}
-const ERROS={'auth/invalid-credential':'E-mail ou senha errados.','auth/wrong-password':'E-mail ou senha errados.','auth/user-not-found':'E-mail ou senha errados.','auth/invalid-email':'E-mail inválido.','auth/email-already-in-use':'Já existe um login com este e-mail.','auth/weak-password':'A senha precisa ter pelo menos 6 caracteres.','auth/too-many-requests':'Muitas tentativas. Espere alguns minutos.','auth/network-request-failed':'Sem internet.','permission-denied':'Sem permissão para isso.','unavailable':'Sem conexão com o servidor.'};
+const ERROS={'auth/invalid-credential':'E-mail ou senha errados.','auth/wrong-password':'E-mail ou senha errados.','auth/user-not-found':'E-mail ou senha errados.','auth/invalid-email':'E-mail inválido.','auth/email-already-in-use':'Já existe um login com este e-mail.','auth/weak-password':'A senha precisa ter pelo menos 6 caracteres.','auth/too-many-requests':'Muitas tentativas. Espere alguns minutos.','auth/network-request-failed':'Sem internet.','auth/unauthorized-domain':'Este endereço do app ainda não foi liberado no Firebase (Authentication > Configurações > Domínios autorizados). Avise quem instalou o app.','auth/operation-not-allowed':'O login por e-mail e senha ainda não foi ligado no Firebase (Authentication > Método de login). Avise quem instalou o app.','permission-denied':'Sem permissão para isso.','unavailable':'Sem conexão com o servidor.'};
 const msgErro=e=>ERROS[e&&e.code]||(e&&e.message)||String(e);
 API.aoErroFila(e=>toast('Uma gravação feita sem internet foi recusada: '+msgErro(e)));
 
@@ -460,8 +465,11 @@ function telaAjustes(){
   <div class="card"><h2>Checklist</h2><p style="color:var(--mut);margin:0 0 12px">Conferido na saída e na chegada. O que for marcado como problema vira pendência no Pátio.</p>
    <form data-f="checklist"><div class="itens">${itensCheck().map(i=>`<div><input name="it" data-id="${esc(i.id)}" value="${esc(i.nome)}" aria-label="Item"><button type="button" class="btn s d" data-a="rmItem">Remover</button></div>`).join('')}</div>
    <div class="row"><button type="button" class="btn s" data-a="addItem">+ Item</button><button class="btn p s">Salvar checklist</button></div></form></div>
-  <div class="card"><h2>Cópia de segurança</h2><p style="color:var(--mut);margin:0 0 12px">Baixa um arquivo com veículos, usuários, viagens e ajustes. Guarde de vez em quando.</p><button class="btn" data-a="backup">Baixar cópia</button></div>
-  <div class="card"><h2>App do motorista</h2><p style="color:var(--mut);margin:0">Mande o link deste app ao motorista. No celular, ele abre, entra com o e-mail e a senha que você cadastrou e escolhe "Adicionar à tela inicial" (Android: menu do Chrome; iPhone: botão Compartilhar do Safari).</p></div></div>`;
+  <div class="card"><h2>Cópia de segurança</h2><p style="color:var(--mut);margin:0 0 12px">Baixa um arquivo com tudo: veículos, usuários, as viagens de todos os meses, manutenções e ajustes. Guarde de vez em quando, também fora deste computador.</p>
+   <p style="color:var(--mut);margin:0 0 12px"><b>Restaurar</b> recria, a partir de um arquivo de cópia, o que estiver faltando no app (por exemplo, algo apagado sem querer). O que já existe não é alterado nem repetido. A cópia não leva senhas: restaurada num banco novo, cada pessoa precisa de login novo.</p>
+   <div class="row"><button class="btn" data-a="backup">Baixar cópia</button><button class="btn" data-a="restaurar">Restaurar cópia</button></div></div>
+  <div class="card"><h2>App do motorista</h2><p style="color:var(--mut);margin:0">Mande o link deste app ao motorista. No celular, ele abre, entra com o e-mail e a senha que você cadastrou e escolhe "Adicionar à tela inicial" (Android: menu do Chrome; iPhone: botão Compartilhar do Safari).</p></div></div>
+  <p style="color:var(--mut);font-size:.85em;margin-top:16px">GC Frotas · versão ${APP.versao}</p>`;
 }
 
 /* ---------- janelas ---------- */
@@ -507,7 +515,7 @@ function formViagem(t,modo,preV){ // modo: saida | chegada | editar
 }
 let forcar='';
 async function salvarViagem(f){
-  const fd=new FormData(f),modo=f.dataset.modo,id=f.dataset.id||API.novoId(),old=D.viagens.find(t=>t.id===id)||{},erro=m=>{$('#erro').textContent=m};
+  const fd=new FormData(f),modo=f.dataset.modo,id=f.dataset.id||(f.dataset.id=API.novoId()),old=D.viagens.find(t=>t.id===id)||{},erro=m=>{$('#erro').textContent=m};
   const o={...limpo(old)};
   if(modo!=='chegada'){
     o.veiculoId=fd.get('veiculoId');o.motoristaId=gestor()?fd.get('motoristaId'):S.user.uid;o.saida=fd.get('saida');o.kmSaida=num(fd.get('kmSaida'));
@@ -537,7 +545,12 @@ async function salvarViagem(f){
   forcar='';
   const ops=[{op:'set',col:'viagens',id,data:o}];
   if(gestor()){const depois=D.viagens.filter(t=>t.id!==id).concat([{...o,id}]);for(const vid of new Set([o.veiculoId,old.veiculoId].filter(Boolean)))if(veic(vid))ops.push({op:'update',col:'veiculos',id:vid,data:estadoVeiculo(vid,depois)})}
-  else{const ve=veic(o.veiculoId);if(ve)ops.push({op:'update',col:'veiculos',id:ve.id,data:o.aberta?{emUso:{viagemId:id,motoristaId:S.user.uid,desde:o.saida},kmAtual:Math.max(kmV(ve),o.kmSaida)}:{emUso:null,kmAtual:Math.max(kmV(ve),o.kmChegada)}})}
+  else{const ve=veic(o.veiculoId);if(ve){
+    const kmNovo=o.aberta?o.kmSaida:o.kmChegada,base=num(ve.kmAtual);
+    if(kmNovo>base+LIMITE_KM)return erro(`O km ${kmNovo.toLocaleString('pt-BR')} passa mais de ${LIMITE_KM.toLocaleString('pt-BR')} km do último registrado neste veículo (${base.toLocaleString('pt-BR')}). Confira o painel; se estiver certo, peça ao gestor para lançar.`);
+    // O km do veículo só sobe (as regras do banco recusam baixar): só manda o km quando ele aumenta.
+    const dv=o.aberta?{emUso:{viagemId:id,motoristaId:S.user.uid,desde:o.saida}}:{emUso:null};if(kmNovo>base)dv.kmAtual=kmNovo;
+    ops.push({op:'update',col:'veiculos',id:ve.id,data:dv})}}
   try{const r=await API.lote(ops);for(const m of new Set([o.mes,old.mes]))if(m&&mesesLidos.has(m))lerMes(m);fechar();toast((modo==='saida'?'Saída registrada.':modo==='chegada'?'Chegada registrada: '+km(o.kmChegada-o.kmSaida)+'.':'Viagem salva.')+(r==='fila'?' Sem internet: será enviada quando a conexão voltar.':''))}
   catch(e){erro('Não salvou: '+msgErro(e))}
 }
@@ -615,6 +628,44 @@ function csv(a){
   return '﻿'+[cab.join(';'),...ls].join('\r\n');
 }
 const nomeArq=s=>(slug(cfg('empresa').nome||'frota')||'frota')+'-'+s;
+// Cópia de segurança: lê do servidor TODAS as coleções e todas as viagens (não só os meses abertos na tela).
+async function copiaSeguranca(b){
+  if(!navigator.onLine)return toast('Sem internet: a cópia precisa ler tudo do servidor.');
+  b.disabled=true;toast('Preparando a cópia…');
+  try{const o={app:'gc-frotas',versao:3,appVersao:APP.versao,data:agoraStr(),colecoes:{}};
+    for(const c of COLECOES)o.colecoes[c]=(await API.consultar(c)).map(d=>({id:d.id,...limpo(d)}));
+    baixar(nomeArq('copia-'+agoraStr().slice(0,10)+'.json'),JSON.stringify(o,null,1),'application/json')}
+  catch(x){toast('Não consegui fazer a cópia: '+msgErro(x))}
+  finally{b.disabled=false}
+}
+// Restaurar: recria só o que falta (mesmo identificador = mesmo registro, então nada fica repetido) e não altera o que já existe.
+const idOk=id=>typeof id==='string'&&/^[^/]{1,300}$/.test(id)&&id!=='.'&&id!=='..'&&!/^__.*__$/.test(id);
+async function restaurar(arq){
+  if(!gestor())return;
+  let o;try{o=JSON.parse(await arq.text())}catch(x){o=null}
+  if(!o||o.app!=='gc-frotas'||!o.colecoes||typeof o.colecoes!=='object')return toast('Este arquivo não é uma cópia do GC Frotas.');
+  if(!navigator.onLine)return toast('Sem internet: para restaurar, conecte o computador.');
+  toast('Conferindo o que falta…');
+  let atual={},falta=[];
+  try{for(const c of COLECOES)atual[c]=await API.consultar(c)}catch(x){return toast('Não consegui ler o banco: '+msgErro(x))}
+  for(const c of COLECOES){const tem=new Set(atual[c].map(d=>d.id));
+    for(const d of Array.isArray(o.colecoes[c])?o.colecoes[c]:[])if(d&&typeof d==='object'&&idOk(d.id)&&!tem.has(d.id)&&!(c==='usuarios'&&d.id===S.user.uid)){tem.add(d.id);falta.push({c,id:d.id,data:limpo(d)})}}
+  if(!falta.length)return toast('Nada para restaurar: tudo o que está na cópia já existe no app.');
+  const n=c=>falta.filter(d=>d.c===c).length,dt=String(o.data||'');
+  if(!await confirmar('Restaurar a cópia de '+fmtD(dt)+' '+dt.slice(11,16)+'?',`Vai recriar o que falta no app: ${n('veiculos')} veículo(s), ${n('usuarios')} usuário(s), ${n('viagens')} viagem(ns), ${n('manutencoes')} serviço(s) e ${n('config')} ajuste(s). O que já existe não muda e nada fica repetido.`,'Restaurar'))return;
+  // Veículo recriado, ou com viagem recriada: recalcula quem está com ele e o km, juntando o banco e o arquivo.
+  const junta=c=>[...atual[c],...falta.filter(d=>d.c===c).map(d=>({id:d.id,...d.data}))];
+  const viagens=junta('viagens'),manuts=junta('manutencoes'),veics=junta('veiculos');
+  const ops=falta.map(d=>({op:'set',col:d.c,id:d.id,data:d.data}));
+  for(const vid of new Set(falta.filter(d=>d.c==='veiculos'||d.c==='viagens').map(d=>d.c==='veiculos'?d.id:d.data.veiculoId))){
+    const v=veics.find(x=>x.id===vid);if(!v)continue;const est=estadoVeiculo(vid,viagens,v,manuts);est.kmAtual=Math.max(est.kmAtual,num(v.kmAtual));
+    const novo=ops.find(p=>p.col==='veiculos'&&p.id===vid);if(novo)Object.assign(novo.data,est);else ops.push({op:'update',col:'veiculos',id:vid,data:est})}
+  let feitos=0;
+  try{for(let i=0;i<ops.length;i+=400){await API.lote(ops.slice(i,i+400));feitos=Math.min(ops.length,i+400);toast('Restaurando… '+feitos+' de '+ops.length)}}
+  catch(x){return toast('A restauração parou ('+feitos+' de '+ops.length+' gravados): '+msgErro(x)+'. Pode restaurar o mesmo arquivo de novo: só o que falta é gravado.')}
+  for(const m of [...mesesLidos])lerMes(m);
+  toast('Cópia restaurada: '+falta.length+' registro(s) recriado(s).');
+}
 
 /* ---------- eventos ---------- */
 document.addEventListener('click',async e=>{
@@ -659,7 +710,8 @@ document.addEventListener('click',async e=>{
   else if(a==='rmItem')b.parentElement.remove();
   else if(a==='csvMes')baixar(nomeArq('viagens-'+V.mes+'.csv'),csv(filtrarViagens()),'text/csv');
   else if(a==='csvRel')baixar(nomeArq('viagens-'+V.rel+'.csv'),csv(doMes(V.rel)),'text/csv');
-  else if(a==='backup'){const o={app:'gc-frotas',versao:2,data:agoraStr(),colecoes:{}};for(const c of ['veiculos','usuarios','viagens','config','manutencoes'])o.colecoes[c]=D[c].map(d=>({id:d.id,...limpo(d)}));baixar(nomeArq('copia-'+agoraStr().slice(0,10)+'.json'),JSON.stringify(o,null,1),'application/json')}
+  else if(a==='backup')await copiaSeguranca(b);
+  else if(a==='restaurar'){const f=$('#arq');f.value='';f.click()}
 });
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#modal').hidden)fechar()});
 document.addEventListener('submit',async e=>{
@@ -667,7 +719,7 @@ document.addEventListener('submit',async e=>{
   if(btn)btn.disabled=true;
   try{
   if(tipo==='login'){try{await API.entrar(String(fd.get('email')).trim(),fd.get('senha'))}catch(x){erro(msgErro(x))}}
-  else if(tipo==='primeiro'){S.criando=true;try{const u=await API.primeiroAcesso(String(fd.get('nome')).trim(),String(fd.get('email')).trim(),fd.get('senha'));S.criando=false;S.primeiro=false;await aoUsuario(u)}catch(x){S.criando=false;erro(msgErro(x)+(x&&x.code==='permission-denied'?' Já existe um gestor: use Entrar.':''))}}
+  else if(tipo==='primeiro'){S.criando=true;try{const u=await API.primeiroAcesso(String(fd.get('nome')).trim(),String(fd.get('email')).trim(),fd.get('senha'));S.criando=false;S.primeiro=false;await aoUsuario(u)}catch(x){S.criando=false;erro(x&&x.code==='permission-denied'?'Este e-mail não pode fazer o Primeiro acesso. Use o e-mail do gestor combinado na instalação; se o gestor já foi criado, use Entrar.':msgErro(x))}}
   else if(tipo==='viagem')await salvarViagem(f);
   else if(!gestor())return;
   else if(tipo==='veic'){
@@ -724,6 +776,7 @@ document.addEventListener('submit',async e=>{
 });
 document.addEventListener('input',e=>{if(e.target.id==='fB'){V.busca=e.target.value;listaViagens()}else if(e.target.id==='fBM'){V.buscaM=e.target.value;listaServicos()}});
 document.addEventListener('change',e=>{const t=e.target;
+  if(t.id==='arq'){if(t.files&&t.files[0]&&gestor())restaurar(t.files[0]);return}
   if(t.id==='fMes'&&t.value){V.mes=t.value;render()}
   else if(t.id==='fV'){V.fV=t.value;listaViagens()}
   else if(t.id==='fM'){V.fM=t.value;listaViagens()}
