@@ -1,6 +1,6 @@
 // Guarda o app no celular para abrir rápido e funcionar com internet fraca.
 // Ao publicar uma versão nova, troque o número em C para todos receberem a atualização.
-const C = 'gcfrotas-v2';
+const C = 'gcfrotas-v3';
 const ARQ = ['./', 'index.html', 'dados.js', 'firebase-config.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(C).then(c => c.addAll(ARQ)).then(() => self.skipWaiting()));
